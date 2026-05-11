@@ -54,20 +54,51 @@ _HAND_CONNECTIONS = [
 ]
 
 
-# ── Feature extraction ────────────────────────────────────────────────────────
+# ── Feature extraction (ANG + PWA, 922-dim) ──────────────────────────────────
 
-def get_pairwise_distances(lm):
-    """lm: list of NormalizedLandmark objects with .x, .y"""
-    hand_size = math.sqrt((lm[12].x - lm[0].x) ** 2 + (lm[12].y - lm[0].y) ** 2) + 1e-6
-    dists = []
+_ANGLE_TRIPLETS = [
+    (0,1,2),(1,2,3),(2,3,4),
+    (0,5,6),(5,6,7),(6,7,8),
+    (0,9,10),(9,10,11),(10,11,12),
+    (0,13,14),(13,14,15),(14,15,16),
+    (0,17,18),(17,18,19),(18,19,20),
+    (1,0,5),(5,0,9),(9,0,13),(13,0,17),(1,0,17),
+]
+
+
+def _ang(lm):
+    """40-dim inter-joint angle sin+cos (3D)."""
+    feats = []
+    for a, j, c in _ANGLE_TRIPLETS:
+        u = np.array([lm[a].x - lm[j].x, lm[a].y - lm[j].y, lm[a].z - lm[j].z])
+        v = np.array([lm[c].x - lm[j].x, lm[c].y - lm[j].y, lm[c].z - lm[j].z])
+        nu, nv = np.linalg.norm(u), np.linalg.norm(v)
+        if nu < 1e-8 or nv < 1e-8:
+            theta = 0.0
+        else:
+            theta = math.acos(float(np.clip(np.dot(u, v) / (nu * nv), -1.0, 1.0)))
+        feats += [math.sin(theta), math.cos(theta)]
+    return np.array(feats)
+
+
+def _pwa(lm):
+    """882-dim pairwise bearing angle sin+cos (2D)."""
+    feats = []
     for i in range(21):
         for j in range(21):
-            dx = lm[i].x - lm[j].x
-            dy = lm[i].y - lm[j].y
-            dists.append(math.sqrt(dx * dx + dy * dy) / hand_size)
-    features = np.array(dists)
-    norm = np.linalg.norm(features)
-    return features / norm if norm > 0 else features
+            dx = lm[j].x - lm[i].x
+            dy = lm[j].y - lm[i].y
+            if abs(dx) < 1e-9 and abs(dy) < 1e-9:
+                feats += [0.0, 1.0]
+            else:
+                a = math.atan2(dy, dx)
+                feats += [math.sin(a), math.cos(a)]
+    return np.array(feats)
+
+
+def get_features(lm):
+    """922-dim ANG + PWA feature vector (best: 95.03% leave-one-out)."""
+    return np.concatenate([_ang(lm), _pwa(lm)])
 
 
 def distance_metric(v1, v2, metric):
@@ -144,7 +175,7 @@ def generate_frames():
                     metric = state["metric"]
 
                 if training:
-                    features = get_pairwise_distances(lm)
+                    features = get_features(lm)
                     pred_class, confidence, votes = knn_classify(
                         features, training["samples"], k, metric
                     )
@@ -279,8 +310,8 @@ def capture_sample():
         lm_raw = state["latest_landmarks"]
     if lm_raw is None:
         return jsonify({"ok": False, "error": "No hand detected"}), 400
-    lm = [types.SimpleNamespace(x=t[0], y=t[1]) for t in lm_raw]
-    features = get_pairwise_distances(lm)
+    lm = [types.SimpleNamespace(x=t[0], y=t[1], z=t[2]) for t in lm_raw]
+    features = get_features(lm)
     sample = {"class": class_name, "features": features.tolist(), "side": "Unknown", "score": 1.0}
     with state_lock:
         state["pending_samples"].append(sample)
